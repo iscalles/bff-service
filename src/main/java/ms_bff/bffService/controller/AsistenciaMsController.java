@@ -29,7 +29,9 @@ public class AsistenciaMsController {
 
     @RequestMapping({
         "/asistencia/**",
-        "/conducta/**"
+        "/conducta/**",
+        "/fechas-excluidas/**",
+        "/periodos-escolares/**"
     })
     public ResponseEntity<String> proxyToAsistenciaMs(HttpServletRequest request) {
         return proxy.forward(request, msAsistenciaUrl, request.getRequestURI());

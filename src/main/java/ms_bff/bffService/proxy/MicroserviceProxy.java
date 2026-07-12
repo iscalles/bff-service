@@ -4,6 +4,9 @@ import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.*;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
@@ -42,6 +45,7 @@ public class MicroserviceProxy {
         log.debug("{} {} → {}", request.getMethod(), request.getRequestURI(), url);
 
         HttpHeaders headers = extractHeaders(request);
+        injectUserId(headers);
         HttpEntity<byte[]> entity = buildEntity(request, headers);
         HttpMethod method = HttpMethod.valueOf(request.getMethod());
 
@@ -91,6 +95,21 @@ public class MicroserviceProxy {
             }
         });
         return headers;
+    }
+
+    /**
+     * Inyecta el id del usuario autenticado (extraído del JWT por JwtAuthenticationFilter)
+     * como header "X-User-Id", sobrescribiendo cualquier valor que el cliente
+     * original haya enviado — así los microservicios downstream saben quién
+     * llama realmente sin tener que validar el JWT ellos mismos.
+     */
+    private void injectUserId(HttpHeaders headers) {
+        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
+        if (auth != null && auth.isAuthenticated() && !(auth instanceof AnonymousAuthenticationToken)) {
+            headers.set("X-User-Id", auth.getName());
+        } else {
+            headers.remove("X-User-Id");
+        }
     }
 
     private HttpEntity<byte[]> buildEntity(HttpServletRequest request, HttpHeaders headers) {

@@ -36,6 +36,7 @@ public class AcademicoMsController {
         "/asignaturas/**",
         "/evaluaciones/**",
         "/matriculas/**",
+        "/horario-clase/**",
         "/curso-asignatura/**",
         "/calificaciones/**"
     })

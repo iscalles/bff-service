@@ -1,8 +1,7 @@
-# BFF — Backend For Frontend
+# BFF Service — Colegio Bernardo O'Higgins
 
-Colegio Bernardo O'Higgins · Proyecto Libro de Clases Digital
-
-El **BFF (Backend For Frontend)** actúa como intermediario entre la aplicación Angular y los microservicios internos. Centraliza CORS, valida el JWT en cada petición y reenvía las solicitudes al microservicio correspondiente usando un patrón **Proxy transparente** con `RestTemplate`.
+Backend For Frontend del sistema **Libro de Clases Digital** (DSY1106 Fullstack III).  
+Actúa como punto de entrada único para el cliente Angular: valida el JWT, inyecta la identidad del usuario y reenvía cada petición al microservicio correspondiente.
 
 ---
 
@@ -10,145 +9,160 @@ El **BFF (Backend For Frontend)** actúa como intermediario entre la aplicación
 
 ```
 Angular (4200)
-    │
-    ▼ HTTP + Bearer JWT
-BFF (8080)  ──── valida JWT localmente ────────────────────────┐
-    │                                                           │
-    ├── /auth/**             → ms-auth (8082)                  │
-    ├── /cuenta-acceso/**    → ms-auth (8082)                  │
-    ├── /refresh-token/**    → ms-auth (8082)                  │
-    │                                                           │
-    ├── /usuario/**          → ms-usuario (8081)                │
-    ├── /docente/**          → ms-usuario (8081)                │
-    ├── /estudiante/**       → ms-usuario (8081)                │
-    ├── /apoderado/**        → ms-usuario (8081)                │
-    ├── /administrativo/**   → ms-usuario (8081)                │
-    ├── /usuario-rol/**      → ms-usuario (8081)                │
-    ├── /apoderado-estudiante/** → ms-usuario (8081)            │
-    │                                                           │
-    ├── /cursos/**           → ms-academico (8083)              │
-    ├── /asignaturas/**      → ms-academico (8083)              │
-    ├── /curso-asignatura/** → ms-academico (8083)              │
-    ├── /evaluaciones/**     → ms-academico (8083)              │
-    ├── /matriculas/**       → ms-academico (8083)              │
-    ├── /calificaciones/**   → ms-academico (8083)              │
-    │                                                           │
-    ├── /asistencia/**       → ms-asistencia (8084)              │
-    └── /conducta/**         → ms-asistencia (8084)              │
-                                                                │
-         JWT Secret compartido: mismo en BFF y ms-auth ────────┘
+      │  Authorization: Bearer <JWT>
+      ▼
+┌─────────────────────────────────┐
+│           BFF (8080)            │
+│  JwtAuthenticationFilter        │  ← valida token, puebla SecurityContext
+│  SecurityConfig (CORS / rutas)  │  ← protege rutas, permite login/refresh
+│  MicroserviceProxy              │  ← reenvía request + inyecta X-User-Id
+└────────────┬────────────────────┘
+             │ RestTemplate
+    ┌────────┬┴──────┬───────────┬────────────┐
+    ▼        ▼       ▼           ▼            ▼
+ms-auth  ms-usuario ms-academico ms-asistencia ms-notificacion  ms-mensajeria
+ (8082)   (8081)      (8083)       (8084)        (8085)           (8086)
 ```
+
+El BFF no tiene base de datos ni lógica de negocio propia. Su única responsabilidad es ser un **proxy inteligente y seguro**.
 
 ---
 
-## Requisitos previos
+## Módulos internos
 
-| Herramienta | Versión |
+| Clase | Responsabilidad |
 |---|---|
-| Java JDK | 21 |
-| Maven | 3.8 o superior |
-| ms-auth | Corriendo en `http://localhost:8082` |
-| ms-usuario | Corriendo en `http://localhost:8081` |
-| ms-academico | Corriendo en `http://localhost:8083` |
-| ms-asistencia | Corriendo en `http://localhost:8084` |
+| `JwtAuthenticationFilter` | Extrae el Bearer token, valida con `JwtService`, registra la autenticación en `SecurityContextHolder` |
+| `JwtService` | Valida firma/expiración, extrae `subject` (idUsuario) y claim `roles` |
+| `SecurityConfig` | Define rutas públicas y CORS para `localhost:4200` |
+| `MicroserviceProxy` | Copia headers, inyecta `X-User-Id`, llama al MS con `RestTemplate`, maneja errores 4xx/5xx/conexión |
+| Controllers (×6) | Delegan a `MicroserviceProxy` apuntando a la URL del MS correspondiente |
+
+---
+
+## Rutas y microservicio destino
+
+| Prefijo | Microservicio | Puerto |
+|---|---|---|
+| `/auth/**`, `/cuenta-acceso/**`, `/refresh-token/**` | ms-auth | 8082 |
+| `/usuario/**`, `/usuario-rol/**`, `/estudiante/**`, `/docente/**`, `/apoderado/**`, `/apoderado-estudiante/**` | ms-usuario | 8081 |
+| `/cursos/**`, `/asignaturas/**`, `/evaluaciones/**`, `/matriculas/**`, `/calificaciones/**`, `/horario-clase/**`, `/curso-asignatura/**` | ms-academico | 8083 |
+| `/asistencia/**`, `/conducta/**`, `/fecha-excluida/**`, `/periodo-escolar/**` | ms-asistencia | 8084 |
+| `/notificacion/**`, `/historial-notificacion/**` | ms-notificacion | 8085 |
+| `/mensaje/**` | ms-mensajeria | 8086 |
+
+### Rutas públicas (no requieren JWT)
+
+```
+POST /auth/login
+POST /auth/refresh
+POST /auth/recuperar-password
+```
+
+Todas las demás rutas requieren `Authorization: Bearer <token>` válido.
+
+---
+
+## Flujo de una petición autenticada
+
+```
+1. Angular envía:  GET /cursos  +  Authorization: Bearer eyJ...
+2. JwtAuthenticationFilter extrae el token
+3. JwtService valida firma y expiración
+4. Si válido → idUsuario="42", roles=["DOCENTE"] → SecurityContextHolder
+5. SecurityConfig permite el acceso (ruta protegida + usuario autenticado)
+6. AcademicoMsController llama a MicroserviceProxy.forward()
+7. MicroserviceProxy:
+   a. Copia headers originales (excepto Host y Content-Length)
+   b. Inyecta X-User-Id: 42
+   c. Llama RestTemplate → http://localhost:8083/cursos
+8. Retorna la respuesta del MS al Angular conservando status y Content-Type
+```
+
+### Header `X-User-Id`
+
+El BFF inyecta este header en cada request downstream. Los microservicios lo usan para saber qué usuario está operando sin necesidad de validar el JWT ellos mismos.
+
+---
+
+## Configuración
+
+```properties
+# application.properties
+server.port=8080
+
+ms-auth.url=http://localhost:8082
+ms-usuario.url=http://localhost:8081
+ms-academico.url=http://localhost:8083
+ms-asistencia.url=http://localhost:8084
+ms-notificacion.url=http://localhost:8085
+ms-mensajeria.url=http://localhost:8086
+
+# Debe ser el mismo secret que usa ms-auth para firmar los tokens
+jwt.secret=<mismo-secret-que-ms-auth>
+```
+
+> **Importante:** `jwt.secret` debe coincidir exactamente con el configurado en `ms-auth`. Si difieren, todos los tokens serán rechazados como inválidos.
 
 ---
 
 ## Instalación y ejecución
 
 ```bash
-# 1. Clonar el repositorio
-git clone https://github.com/iscalles/bff-service.git
-cd bff-service/bffService
-
-# 2. Compilar el proyecto
-mvn clean package -DskipTests
-
-# 3. Ejecutar
-mvn spring-boot:run
-```
-El servidor iniciará en `http://localhost:8080`.
-
----
-
-## Configuración (`application.properties`)
-
-```properties
-server.port=8080
-
-# URLs de los microservicios internos
-ms-auth.url=http://localhost:8082
-ms-usuario.url=http://localhost:8081
-ms-academico.url=http://localhost:8083
-ms-asistencia.url=http://localhost:8084
-
-# Secret JWT — debe coincidir exactamente con el de ms-auth
-jwt.secret=misecretatuysuperaguantadadesdeprotegidodelmundoentero
+# Desde la carpeta bffService/
+./mvnw clean package -DskipTests
+./mvnw spring-boot:run
 ```
 
----
+El servidor arranca en `http://localhost:8080`.
 
-## Endpoints expuestos
-
-### Rutas públicas (sin JWT)
-| Método | Ruta | Descripción |
-|---|---|---|
-| POST | `/auth/login` | Autenticación con RUT y contraseña |
-| POST | `/auth/refresh` | Renovación de access token |
-| POST | `/auth/recuperar-password` | Recuperación de contraseña por correo (genera clave temporal y la envía vía Mailtrap) |
-
-### Rutas protegidas (requieren `Authorization: Bearer <token>`)
-| Patrón | Proxy hacia |
-|---|---|
-| `/auth/**` | ms-auth |
-| `/cuenta-acceso/**` | ms-auth |
-| `/usuario/**` | ms-usuario |
-| `/docente/**` | ms-usuario |
-| `/estudiante/**` | ms-usuario |
-| `/apoderado/**` | ms-usuario |
-| `/administrativo/**` | ms-usuario |
-| `/usuario-rol/**` | ms-usuario |
-| `/apoderado-estudiante/**` | ms-usuario |
-| `/cursos/**` | ms-academico |
-| `/asignaturas/**` | ms-academico |
-| `/curso-asignatura/**` | ms-academico |
-| `/evaluaciones/**` | ms-academico |
-| `/matriculas/**` | ms-academico |
-| `/calificaciones/**` | ms-academico |
-| `/asistencia/**` | ms-asistencia |
-| `/conducta/**` | ms-asistencia |
-
----
-
-## Verificación de funcionamiento
+### Verificación rápida
 
 ```bash
-# Login de prueba (respuesta esperada: JSON con accessToken)
+# Login (ruta pública — sin token)
 curl -X POST http://localhost:8080/auth/login \
   -H "Content-Type: application/json" \
   -d '{"rutUsuario":"11.111.111-1","password":"admin123"}'
 
-# Verificar que una ruta protegida retorna 401 sin token
-curl http://localhost:8080/usuario
-# → 401 Unauthorized
+# Ruta protegida sin token → 401
+curl http://localhost:8080/cursos
 ```
 
 ---
 
-## Patrón arquitectónico: BFF (Backend For Frontend)
+## Tests unitarios
 
-El BFF resuelve tres problemas del patrón de microservicios:
+```bash
+./mvnw test -Dtest="JwtServiceTest,MicroserviceProxyTest" -Dsurefire.failIfNoSpecifiedTests=false
+```
 
-1. **CORS centralizado**: Angular solo necesita confiar en un origen (`http://localhost:8080`)
-2. **Validación JWT en el perímetro**: el JWT se valida una sola vez en el BFF antes de reenviar; los microservicios internos no necesitan seguridad propia
-3. **Abstracción de la arquitectura interna**: el frontend no conoce los puertos ni URLs internas de los microservicios
+| Clase de test | Tests | Casos cubiertos |
+|---|---|---|
+| `JwtServiceTest` | 10 | Token válido, expirado, malformado, vacío, firmado con otro secret; extracción de `idUsuario` y `roles` con/sin claim |
+| `MicroserviceProxyTest` | 10 | Respuesta 200, query string con y sin parámetros, error 404/500/503, inyección de `X-User-Id`, exclusión de headers `Host`/`Content-Length`, body POST |
+
+Los tests usan `@ExtendWith(MockitoExtension.class)` y `MockHttpServletRequest` — no requieren base de datos ni Spring context.
 
 ---
 
-## Tecnologías
+## Patrón BFF: por qué existe
 
-- Spring Boot 3.2.12
-- Java 21
-- Spring Security + JWT (jjwt 0.12.6)
-- RestTemplate (proxy transparente)
-- Maven (arquetipo `spring-boot-starter-parent`)
+| Problema | Solución en el BFF |
+|---|---|
+| CORS: Angular no puede llamar directo a 6 puertos distintos | Un solo origen `localhost:8080` con CORS habilitado |
+| Seguridad duplicada: cada MS tendría que validar JWT | JWT se valida una sola vez en el BFF; los MS confían en `X-User-Id` |
+| Acoplamiento frontend-backend: Angular conocería puertos internos | El frontend solo conoce el BFF; la arquitectura interna es transparente |
+
+---
+
+## Stack tecnológico
+
+| Tecnología | Versión | Uso |
+|---|---|---|
+| Java | 21 | Lenguaje |
+| Spring Boot | 3.2.12 | Framework base |
+| Spring Security | 6.x | Protección de rutas y filtro JWT |
+| JJWT (jjwt-api) | 0.12.6 | Validación de tokens JWT |
+| Lombok | latest | Reducción de boilerplate |
+| JUnit 5 + Mockito | (via spring-boot-starter-test) | Tests unitarios |
+| Spring Security Test | (via spring-security-test) | `MockHttpServletRequest` en tests |
